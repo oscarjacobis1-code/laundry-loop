@@ -14,7 +14,7 @@ test("restores the original staff operations workflow", () => {
     "Manual POS", "Customer name", "Laundry services", "Garment / care notes",
     "Payment method", "Payment status", "Create order & receipt", "WhatsApp",
     "Print receipt", "Print bag tag", "Cancel / Refund", "Cancel only", "Cancel &amp; refund",
-    "Record inventory", "Operational snapshot",
+    "Record inventory", "Paid sales",
   ]) assert.ok(portal.includes(feature), feature);
 });
 
@@ -82,12 +82,15 @@ test("does not expose a staff or administrator login in public navigation", () =
 });
 
 
-test("regular staff sees only daily revenue metrics", () => {
-  assert.ok(portal.includes('profile?.role === "staff" ? "Revenue · today" : "Revenue · 30 days"'));
-  assert.ok(portal.includes('profile?.role === "staff" ? "Orders · today" : "Orders · 30 days"'));
-  assert.ok(portal.includes('profile?.role !== "staff"'));
-  assert.ok(portal.includes('loadDashboard(profile?.role)'));
+test("operations defaults staff to today and supports a selectable reporting period", () => {
+  assert.match(portal, /profile\?\.role === "staff" \? "today" : salesPreset \|\| "last30"/);
+  assert.match(portal, /<option value="yesterday">Yesterday<\/option>/);
+  assert.match(portal, /<input type="date" value=\{salesStart\}/);
+  assert.match(portal, /<input type="date" value=\{salesEnd\}/);
+  assert.match(portal, /<summary>View transactions/);
+  assert.match(portal, /canManageServices && <details[\s\S]*Export selected period/);
 });
+
 
 
 test("receipt modal does not duplicate the POS discount controls", () => {

@@ -4,13 +4,14 @@ import { readFileSync } from "node:fs";
 
 const bridge = readFileSync("app/portal/AndroidPrintBridge.tsx", "utf8");
 const layout = readFileSync("app/layout.tsx", "utf8");
-const supervisorGate = readFileSync("app/portal/SupervisorServiceGate.tsx", "utf8");
+const portal = readFileSync("app/portal/Portal.tsx", "utf8");
+const servicesPolicy = readFileSync("supabase/migrations/20260913151035_manager_service_management.sql", "utf8");
 const mainActivity = readFileSync("android-print-bridge/app/src/main/java/com/laundryloop/printbridge/MainActivity.kt", "utf8");
 const manifest = readFileSync("android-print-bridge/app/src/main/AndroidManifest.xml", "utf8");
 
-test("root layout mounts direct printing and the supervisor service gate", () => {
+test("root layout mounts direct printing without the redundant service gate", () => {
   assert.match(layout, /AndroidPrintBridge/);
-  assert.match(layout, /SupervisorServiceGate/);
+  assert.doesNotMatch(layout, /SupervisorServiceGate/);
 });
 
 test("Android receipt taps are captured before React can enter browser PDF printing", () => {
@@ -33,12 +34,10 @@ test("direct bridge prefers the in-app native interface and keeps Chrome printer
   assert.match(bridge, /browser_fallback_url/);
 });
 
-test("supervisor service management requires current password", () => {
-  assert.match(supervisorGate, /Services & pricing/);
-  assert.match(supervisorGate, /signInWithPassword/);
-  assert.match(supervisorGate, /Supervisor verification/);
-  assert.match(supervisorGate, /current Laundry Loop password/);
-  assert.match(supervisorGate, /stopImmediatePropagation/);
+test("service management still requires manager or administrator access", () => {
+  assert.match(portal, /const canManageServices = profile\?\.role === "manager" \|\| isAdmin/);
+  assert.match(portal, /view === "services" && canManageServices/);
+  assert.match(servicesPolicy, /with check \(\(select private\.can_manage_services\(\)\)\)/);
 });
 
 test("Android app keeps printer activity internal and blocks cleartext and backups", () => {

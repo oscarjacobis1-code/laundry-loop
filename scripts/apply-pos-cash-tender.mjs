@@ -94,7 +94,7 @@ replaceOnce(
       // and refresh the heavier dashboard queries in the background.
       setOrders(current => [saved, ...current.filter(order => order.id !== saved.id)]);
       setSelectedOrder(saved); setView("orders"); setMessage(\`Order \${saved.tracking_code} created. Receipt is ready to print.\`);
-      void loadDashboard(profile?.role);`,
+      void loadDashboard();`,
   `      const saved = data as Order;
       const receiptOrder = pos.paymentMethod === "Cash" ? { ...saved, payment: { ...(saved.payment || {}), method: "Cash", status: "Paid", cash_received: cashReceived, change_due: changeDue } } : saved;
       setPos(emptyPos); setPosItems([{ service_id: defaultPosService?.id ?? "", qty: 1 }]);
@@ -102,7 +102,7 @@ replaceOnce(
       // and refresh the heavier dashboard queries in the background.
       setOrders(current => [receiptOrder, ...current.filter(order => order.id !== saved.id)]);
       setSelectedOrder(receiptOrder); setView("orders"); setMessage(\`Order \${saved.tracking_code} created. Receipt is ready to print.\`);
-      void loadDashboard(profile?.role);`,
+      void loadDashboard();`,
   'saved cash receipt data',
 );
 

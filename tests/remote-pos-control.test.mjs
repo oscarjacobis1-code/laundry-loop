@@ -42,6 +42,6 @@ test("native suspension blocks POS WebView interaction and native receipt printi
   assert.match(activity, /Please contact administrator for more information/);
   assert.match(activity, /accessControl\.close\(\)/);
   assert.doesNotMatch(activity, /deleteDatabase|clearCache\(true\)/);
-  assert.match(gradle, /versionCode = 28/);
-  assert.match(gradle, /versionName = "2\.3\.0"/);
+  assert.match(gradle, /versionCode = 29/);
+  assert.match(gradle, /versionName = "2\.3\.1"/);
 });

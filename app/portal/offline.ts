@@ -242,3 +242,8 @@ export function offlineAttendanceState(userId: string) {
     .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   return events.length ? events[events.length - 1].mode : null;
 }
+
+export function readOrdersSnapshot() {
+  const snapshot = readJson<{ value?: Record<string, unknown>[]; savedAt?: string } | null>(ordersKey, null);
+  return { orders: Array.isArray(snapshot?.value) ? snapshot.value : [], savedAt: snapshot?.savedAt ?? null };
+}

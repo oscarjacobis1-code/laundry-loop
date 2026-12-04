@@ -20,6 +20,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
@@ -34,6 +35,7 @@ class PosActivity : AppCompatActivity() {
     private lateinit var accessDescription: TextView
     private var accessState = RemotePosAccess.State.CONNECTION_REQUIRED
     private var posLoaded = false
+    private var pendingExport: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +56,26 @@ class PosActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_EXPORT) {
+            val content = pendingExport
+            pendingExport = null
+            val destination = data?.data
+            if (resultCode == RESULT_OK && content != null && destination != null) {
+                Thread {
+                    val saved = runCatching {
+                        val output = contentResolver.openOutputStream(destination, "w")
+                            ?: error("File could not be opened")
+                        output.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+                    }.isSuccess
+                    runOnUiThread {
+                        Toast.makeText(
+                            this, if (saved) "Export saved" else "Could not save export", Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.start()
+            }
+            return
+        }
         if (requestCode == REQUEST_FILE) {
             pendingFileChooser?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
             pendingFileChooser = null
@@ -238,6 +260,28 @@ class PosActivity : AppCompatActivity() {
     }
 
     inner class NativePrintBridge {
+        @Suppress("DEPRECATION")
+        @JavascriptInterface
+        fun saveExport(filename: String, content: String) {
+            runOnUiThread {
+                if (!::webView.isInitialized || accessState != RemotePosAccess.State.ALLOWED) return@runOnUiThread
+                val current = Uri.parse(webView.url ?: return@runOnUiThread)
+                if (current.scheme != "https" || current.host != TRUSTED_HOST || current.path != "/staff") return@runOnUiThread
+                if (pendingExport != null || !EXPORT_FILENAME.matches(filename)) return@runOnUiThread
+                pendingExport = content
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, filename)
+                    }, REQUEST_EXPORT)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    pendingExport = null
+                    Toast.makeText(this@PosActivity, "No file picker is available", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         @JavascriptInterface
         fun openPrinterSettings() {
             runOnUiThread {
@@ -300,6 +344,8 @@ class PosActivity : AppCompatActivity() {
 
     companion object {
         private const val REQUEST_FILE = 602
+        private const val REQUEST_EXPORT = 7091
+        private val EXPORT_FILENAME = Regex("Laundry-Loop-[a-z0-9-]{1,80}\\.json")
         private const val TRUSTED_HOST = "thelaundryloop.net"
     }
 }

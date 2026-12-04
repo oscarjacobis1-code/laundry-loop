@@ -14,10 +14,13 @@ import {
   readCachedOrders,
   readCachedServices,
   readCachedStaffDirectory,
+  readOrdersSnapshot,
+  readQueuedOfflineOrders,
   readQueuedOfflineAttendance,
   removeQueuedOfflineAttendance,
   verifyOfflineCredential,
 } from "./offline";
+import { guyanaToday, shiftDate, salesBounds, inSalesRange, transactionTime, type SalesRange } from "./operations";
 import "./portal.css";
 
 type PortalKind = "admin" | "staff";
@@ -40,7 +43,6 @@ type Inventory = {
   average_daily_usage_30: number; estimated_days_remaining: number | null; recommendation: string;
 };
 type Alert = { id: string; requester_email: string; created_at: string; resolved_at: string | null };
-type Summary = { period_days: number; orders: number; revenue: number; average_order_value: number; repeat_customers: number; busiest_hour: number | null; average_hours_to_ready: number | null };
 type PackageRecord = { record_id:string; order_id:string; plan_name:string; plan_kind:"standard"|"monthly"; tracking_code:string; customer_name:string; customer_phone:string; package_status:string; payment_status:string; payment_method:string; included_pounds:number; extra_pounds:number; credit_balance:number; starts_at:string|null; ends_at:string|null; created_at:string };
 type SupportTicket = { id: string; created_by: string; category: string; description: string; order_code: string | null; screenshot_path: string | null; status: "open" | "in_progress" | "resolved"; created_at: string };
 type View = "orders" | "pos" | "paper" | "inventory" | "operations" | "support" | "content" | "services" | "team" | "security";
@@ -54,6 +56,8 @@ type SiteContent = {
 };
 
 const statuses = ["Received", "Washing", "Drying", "Ready for Pick-Up", "Picked Up (Archived)", "Cancelled/Refunded"];
+const canReadTabletSnapshot = (profile: Profile | null, portal: PortalKind) => portal === "staff" && profile?.role === "manager" && isLaundryLoopApp();
+const isSale = (order: Order) => order.status !== "Cancelled/Refunded" && order.payment?.status?.toLowerCase() === "paid";
 const paymentStatuses = ["Pay at Pickup", "Pending Confirmation", "Paid", "Refunded"];
 const orderColumns = "id,tracking_code,customer_name,customer_phone,items,weight_summary,subtotal,discount,total,status,notes,order_type,scheduled_date,scale_photo_path,payment,created_at,entry_source,original_transaction_at,paper_reference";
 const emptyPos: PosState = { name: "", phone: "", notes: "", paymentMethod: "Cash", paymentStatus: "Pay at Pickup", paymentReference: "", discountMode: "amount", discountValue: "" };
@@ -65,7 +69,7 @@ const phoneDigits = (value: string) => {
   return digits;
 };
 const validPhone = (value: string) => /^\d{10,15}$/.test(phoneDigits(value));
-const dateTime = (value: string) => new Date(value).toLocaleString("en-GY", { dateStyle: "medium", timeStyle: "short" });
+const dateTime = (value: string) => new Date(value).toLocaleString("en-GY", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Guyana" });
 
 type FunctionResult = {
   ok?: boolean;
@@ -120,9 +124,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [orders, setOrders] = useState<Order[]>(() => portal === "staff" && isLaundryLoopApp() ? readCachedOrders() as unknown as Order[] : []);
-  const [completedOrders, setCompletedOrders] = useState<Order[]>([]);
   const [completedSearch, setCompletedSearch] = useState("");
-  const [completedBusy, setCompletedBusy] = useState(false);
   const [services, setServices] = useState<Service[]>(() => portal === "staff" && isLaundryLoopApp() ? readCachedServices() as Service[] : []);
   const [serviceForm, setServiceForm] = useState({ name: "", category: "", rate: "", unit: "lb", active: true });
   const [inventory, setInventory] = useState<Inventory[]>([]);
@@ -131,7 +133,18 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const [staffForm, setStaffForm] = useState({ displayName: "", email: "", role: "staff" as Role, password: "" });
   const [staffPasswordTarget, setStaffPasswordTarget] = useState<Profile | null>(null);
   const [staffPassword, setStaffPassword] = useState("");
-  const [summary, setSummary] = useState<Summary | null>(null);
+  const [salesPreset, setSalesPreset] = useState("");
+  const [customSalesRange, setCustomSalesRange] = useState<SalesRange | null>(null);
+  const [salesReport, setSalesReport] = useState<{ key: string; rows: Order[]; returningPhones: string[]; cached: boolean } | null>(null);
+  const [salesError, setSalesError] = useState("");
+  const [salesRefresh, setSalesRefresh] = useState(0);
+  const businessToday = guyanaToday();
+  const period = profile?.role === "staff" ? "today" : salesPreset || "last30";
+  const yesterday = shiftDate(businessToday, -1);
+  const salesStart = period === "custom" ? customSalesRange?.start || "" : period === "last30" ? shiftDate(businessToday, -29) : period === "yesterday" ? yesterday : businessToday;
+  const salesEnd = period === "custom" ? customSalesRange?.end || "" : period === "yesterday" ? yesterday : businessToday;
+  const reportKey = salesStart + "/" + salesEnd;
+  const report = salesReport?.key === reportKey ? salesReport : null;
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("Active");
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -158,6 +171,39 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const [editItems, setEditItems] = useState<Array<{ service_id: string; qty: number }>>([]);
   const [editNotes, setEditNotes] = useState("");
   const [editStandardWeight, setEditStandardWeight] = useState("");
+
+  const paidSales = report?.rows.filter(isSale) ?? [];
+  const salesTotal = paidSales.reduce((total, order) => total + Number(order.total || 0), 0);
+  const customerSales = new Map<string, number>();
+  for (const order of paidSales) {
+    const phone = phoneDigits(order.customer_phone || "");
+    if (phone) customerSales.set(phone, (customerSales.get(phone) ?? 0) + 1);
+  }
+  const returning = new Set(report?.returningPhones);
+  const repeatCustomers = [...customerSales].filter(([phone, count]) => count > 1 || returning.has(phone)).length;
+  const searchText = completedSearch.trim().toLowerCase();
+  const matchingTransactions = report?.rows.filter((order) => [order.customer_name, order.customer_phone, order.tracking_code].some((value) => value?.toLowerCase().includes(searchText))) ?? [];
+  const tabletSnapshot = view === "operations" && canReadTabletSnapshot(profile, portal) ? readOrdersSnapshot() : { orders: [], savedAt: null };
+
+  function saveOrdersFile(label: string, rows: Record<string, unknown>[], metadata: Record<string, unknown>) {
+    const filename = `Laundry-Loop-${label}-${label === "sales" ? `${salesStart}-to-${salesEnd}` : businessToday}.json`;
+    const content = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...metadata, orders: rows }, null, 2);
+    const native = (window as Window & { LaundryLoopNative?: { saveExport?: (name: string, content: string) => void } }).LaundryLoopNative;
+    if (native?.saveExport) {
+      native.saveExport(filename, content);
+      return;
+    }
+    if (isLaundryLoopApp()) {
+      setMessage("Install the updated POS app to save exports on this tablet.");
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   const isAdmin = profile?.role === "admin";
   const canManageServices = profile?.role === "manager" || isAdmin;
@@ -193,29 +239,11 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     }
   }, [identity, supabase]);
 
-  const loadCompletedOrders = useCallback(async (rawSearch = "") => {
-    const searchTerm = rawSearch.replace(/[^\p{L}\p{N}\s+-]/gu, "").trim().slice(0, 80);
-    setCompletedBusy(true);
-    let query = supabase.from("orders").select(orderColumns).eq("status", "Picked Up (Archived)").order("created_at", { ascending: false }).limit(200);
-    if (searchTerm) {
-      const digits = searchTerm.replace(/\D/g, "");
-      const filters = [`tracking_code.ilike.%${searchTerm}%`, `customer_name.ilike.%${searchTerm}%`];
-      if (digits) filters.push(`customer_phone.ilike.%${digits}%`);
-      query = query.or(filters.join(","));
-    }
-    const { data, error } = await query;
-    if (error) setMessage(`Completed orders could not be loaded: ${error.message}`);
-    else setCompletedOrders((data as Order[]) ?? []);
-    setCompletedBusy(false);
-  }, [profile?.role, supabase]);
-
-  const loadDashboard = useCallback(async (roleOverride?: Role) => {
-    const summaryDays = (roleOverride ?? profile?.role) === "staff" ? 1 : 30;
-    const [orderResult, serviceResult, inventoryResult, summaryResult, subscriptionResult] = await Promise.all([
+  const loadDashboard = useCallback(async () => {
+    const [orderResult, serviceResult, inventoryResult, subscriptionResult] = await Promise.all([
       supabase.from("orders").select(orderColumns).order("created_at", { ascending: false }).limit(500),
       supabase.from("service_catalog").select("id,name,category,rate,unit,active").order("category").order("name"),
       supabase.rpc("staff_inventory_summary"),
-      supabase.rpc("staff_operations_summary", { p_days: summaryDays }),
       supabase.rpc("staff_package_summary"),
     ]);
     if (orderResult.error && !orderResult.data) setMessage(orderResult.error.message);
@@ -240,15 +268,72 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       setPaperItems((rows) => rows.map((row, index) => index === 0 && !row.service_id ? { ...row, service_id: defaultPosService.id } : row));
     }
     setInventory((inventoryResult.data as Inventory[]) ?? []);
-    setSummary((summaryResult.data as Summary) ?? null);
+    setSalesRefresh((count) => count + 1);
     setSubscriptions((subscriptionResult.data as PackageRecord[]) ?? []);
   }, [supabase]);
 
   useEffect(() => {
-    if (!profile || view !== "operations") return;
-    const timer = window.setTimeout(() => void loadCompletedOrders(completedSearch), 300);
-    return () => window.clearTimeout(timer);
-  }, [completedSearch, loadCompletedOrders, profile, view]);
+    if (!profile || view !== "operations" || !salesStart || !salesEnd || salesStart > salesEnd) return;
+
+    const controller = new AbortController();
+    const range = { start: salesStart, end: salesEnd };
+    const bounds = salesBounds(range);
+    const key = salesStart + "/" + salesEnd;
+
+    async function loadSalesReport() {
+      setSalesError("");
+      try {
+        if (!navigator.onLine) throw new Error("Offline");
+        const rows: Order[] = [];
+        for (let start = 0; ; start += 500) {
+          const { data, error } = await supabase.from("orders").select(orderColumns)
+            .or(`and(original_transaction_at.gte.${bounds.start},original_transaction_at.lt.${bounds.end}),and(original_transaction_at.is.null,created_at.gte.${bounds.start},created_at.lt.${bounds.end})`)
+            .order("id").range(start, start + 499).abortSignal(controller.signal);
+          if (error) throw error;
+          rows.push(...(data as Order[]));
+          if (data.length < 500) break;
+        }
+        const phones = profile?.role === "staff" ? [] : [...new Set(rows.filter(isSale).map((order) => order.customer_phone).filter(Boolean))];
+        const returningPhones = new Set<string>();
+        for (let index = 0; index < phones.length; index += 50) {
+          for (let start = 0; ; start += 500) {
+            const { data, error } = await supabase.from("orders").select("customer_phone")
+              .in("customer_phone", phones.slice(index, index + 50))
+              .neq("status", "Cancelled/Refunded").eq("payment->>status", "Paid")
+              .or(`original_transaction_at.lt.${bounds.start},and(original_transaction_at.is.null,created_at.lt.${bounds.start})`)
+              .order("id").range(start, start + 499).abortSignal(controller.signal);
+            if (error) throw error;
+            for (const order of data) returningPhones.add(phoneDigits(order.customer_phone));
+            if (data.length < 500) break;
+          }
+        }
+        if (!controller.signal.aborted) {
+          rows.sort((left, right) => Date.parse(transactionTime(right)) - Date.parse(transactionTime(left)));
+          setSalesReport({ key, rows, returningPhones: [...returningPhones], cached: false });
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (portal === "staff" && isLaundryLoopApp()) {
+          const local = new Map(orders.map((order) => [order.tracking_code, order]));
+          for (const item of readQueuedOfflineOrders()) local.set(item.trackingCode, item.localOrder as Order);
+          setSalesReport({ key, rows: [...local.values()].filter((order) => inSalesRange(order, range)), returningPhones: [], cached: true });
+        } else {
+          setSalesReport(null);
+          setSalesError("Could not load sales for this period. Refresh to try again.");
+        }
+      }
+    }
+
+    void loadSalesReport();
+    const refreshSales = () => setSalesRefresh((count) => count + 1);
+    window.addEventListener("online", refreshSales);
+    window.addEventListener("offline", refreshSales);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", refreshSales);
+      window.removeEventListener("offline", refreshSales);
+    };
+  }, [orders, portal, profile, salesEnd, salesRefresh, salesStart, supabase, view]);
 
   useEffect(() => {
     if (!profile || view !== "operations" || !navigator.onLine) return;
@@ -257,7 +342,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       .channel("laundry-loop-operations-live")
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
         if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-        refreshTimer = window.setTimeout(() => void loadDashboard(profile.role), 250);
+        refreshTimer = window.setTimeout(() => void loadDashboard(), 250);
       })
       .subscribe();
     return () => {
@@ -392,7 +477,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       const { error: accessError } = await supabase.rpc("staff_access_login",{p_session_id:sessionId});
       if (accessError) setMessage(codedMessage("LL-SES-001", "Signed in, but the access audit session could not be recorded."));
     }
-    await loadDashboard(data.role as Role);
+    await loadDashboard();
     if (data.role === "admin") await loadAdmin();
     return true;
   }, [portal, loadAdmin, loadDashboard, supabase]);
@@ -714,7 +799,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       p_order_id: order.id, p_status: patch.status ?? null, p_payment_status: patch.paymentStatus ?? null,
       p_discount_gyd: patch.discount ?? null, p_notes: patch.notes ?? null,
     });
-    if (error) setMessage(error.message); else await loadDashboard(profile?.role);
+    if (error) setMessage(error.message); else await loadDashboard();
     setBusy(false);
   }
 
@@ -781,7 +866,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       setOrders((current) => current.map((order) => order.id === updated.id ? updated : order));
       setSelectedOrder(updated);
       setMessage(`Order ${updated.tracking_code} updated.`);
-      await loadDashboard(profile?.role);
+      await loadDashboard();
     }
     setBusy(false);
   }
@@ -813,7 +898,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       // and refresh the heavier dashboard queries in the background.
       setOrders(current => [saved, ...current.filter(order => order.id !== saved.id)]);
       setSelectedOrder(saved); setView("orders"); setMessage(`Order ${saved.tracking_code} created. Receipt is ready to print.`);
-      void loadDashboard(profile?.role);
+      void loadDashboard();
     }
     setBusy(false);
   }
@@ -824,7 +909,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     const items=paperItems.map(row=>({service:services.find(s=>s.id===row.service_id),qty:Number(row.qty)})).filter(row=>row.service&&row.qty>0);
     if(!items.length){setMessage("Add at least one laundry service.");setBusy(false);return;}
     const {data,error}=await supabase.rpc("staff_create_recovered_order",{p_name:paper.name.trim(),p_phone:phoneDigits(paper.phone),p_items:items.map(row=>({label:row.service!.name,qty:row.qty})),p_notes:paper.notes.trim(),p_payment:{method:paper.paymentMethod,status:paper.paymentStatus},p_original_transaction_at:new Date(paper.originalAt).toISOString(),p_paper_reference:paper.reference.trim()});
-    if(error)setMessage(error.message);else{setPaper({originalAt:"",reference:"",name:"",phone:"",notes:"",paymentMethod:"Cash",paymentStatus:"Pay at Pickup"});setPaperItems([{service_id:services[0]?.id??"",qty:1}]);await loadDashboard(profile?.role);setSelectedOrder(data as Order);setView("orders");setMessage("Paper order entered. Original and entry times were both preserved.");}setBusy(false);
+    if(error)setMessage(error.message);else{setPaper({originalAt:"",reference:"",name:"",phone:"",notes:"",paymentMethod:"Cash",paymentStatus:"Pay at Pickup"});setPaperItems([{service_id:services[0]?.id??"",qty:1}]);await loadDashboard();setSelectedOrder(data as Order);setView("orders");setMessage("Paper order entered. Original and entry times were both preserved.");}setBusy(false);
   }
 
   async function submitInventory(event: FormEvent) {
@@ -833,7 +918,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       p_inventory_item_id: inventoryForm.itemId, p_movement_type: inventoryForm.type,
       p_quantity: Number(inventoryForm.quantity), p_unit_cost: inventoryForm.unitCost ? Number(inventoryForm.unitCost) : null, p_note: inventoryForm.note,
     });
-    if (error) setMessage(error.message); else { setInventoryForm({ itemId: "", type: "restock", quantity: "", unitCost: "", note: "" }); await loadDashboard(profile?.role); setMessage("Inventory movement recorded."); }
+    if (error) setMessage(error.message); else { setInventoryForm({ itemId: "", type: "restock", quantity: "", unitCost: "", note: "" }); await loadDashboard(); setMessage("Inventory movement recorded."); }
     setBusy(false);
   }
 
@@ -847,7 +932,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       p_name: inventoryItemForm.name.trim(), p_unit: inventoryItemForm.unit.trim(), p_reorder_level: reorderLevel, p_opening_stock: openingStock,
     });
     if (error) setMessage(`Inventory item was not added: ${error.message}`);
-    else { setInventoryItemForm({ name: "", unit: "", reorderLevel: "", openingStock: "" }); await loadDashboard(profile?.role); setMessage(`${String((data as {item?:{name?:string}})?.item?.name || "New inventory item")} added successfully.`); }
+    else { setInventoryItemForm({ name: "", unit: "", reorderLevel: "", openingStock: "" }); await loadDashboard(); setMessage(`${String((data as {item?:{name?:string}})?.item?.name || "New inventory item")} added successfully.`); }
     setBusy(false);
   }
 
@@ -875,7 +960,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     if (error) setMessage(`Service was not added: ${error.message}`);
     else {
       setServiceForm({ name: "", category, rate: "", unit, active: true });
-      await loadDashboard(profile?.role);
+      await loadDashboard();
       setMessage(`${name} was added to Services & pricing.`);
     }
     setBusy(false);
@@ -892,7 +977,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     setBusy(true); setMessage("");
     const { error } = await supabase.from("service_catalog").update({ name, category, rate, unit, active: service.active }).eq("id", service.id);
     if (error) setMessage(`Service was not updated: ${error.message}`);
-    else { await loadDashboard(profile?.role); setMessage(`${name} was updated.`); }
+    else { await loadDashboard(); setMessage(`${name} was updated.`); }
     setBusy(false);
   }
   async function edgeFunctionErrorMessage(error: unknown, fallback: string) {
@@ -1105,7 +1190,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
 </div>
 <div className="top-actions">
 <span className="live-dot">Live</span>
-<button className="secondary" onClick={() => { void loadDashboard(profile?.role); if (isAdmin) void loadAdmin(); }}>Refresh</button>
+<button className="secondary" onClick={() => { void loadDashboard(); if (isAdmin) void loadAdmin(); }}>Refresh</button>
 <button className="secondary topbar-signout" onClick={() => void signOut()}>Sign out</button>
 </div>
 </header>
@@ -1367,51 +1452,62 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
 </section>}
 
       {view === "operations" && <section>
-<div className="queue-summary ops-summary">
-<article>
-<small>{profile?.role === "staff" ? "Orders · today" : "Orders · 30 days"}</small>
-<strong>{summary?.orders ?? 0}</strong>
-</article>
-<article>
-<small>{profile?.role === "staff" ? "Revenue · today" : "Revenue · 30 days"}</small>
-<strong>{money(summary?.revenue)}</strong>
-</article>
-{profile?.role !== "staff" && <><article>
-<small>Average order</small>
-<strong>{money(summary?.average_order_value)}</strong>
-</article>
-<article>
-<small>Repeat customers</small>
-<strong>{summary?.repeat_customers ?? 0}</strong>
-</article></>}
+<div className="panel sales-controls">
+<div className="section-heading">
+<div><h2>Sales</h2><p className="muted">{salesStart === salesEnd ? salesStart : `${salesStart} to ${salesEnd}`}</p></div>
+{profile?.role !== "staff" && <label>Sales period <select value={period} onChange={(event) => {
+  if (event.target.value === "custom" && !customSalesRange) setCustomSalesRange({ start: businessToday, end: businessToday });
+  setSalesPreset(event.target.value);
+}}>
+<option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last30">Last 30 days</option><option value="custom">Choose dates</option>
+</select></label>}
 </div>
-{profile?.role !== "staff" && <div className="panel operations-detail">
-<h2>Operational snapshot</h2>
-<p>Average time from received to ready: <strong>{summary?.average_hours_to_ready == null ? "Not enough data" : `${summary.average_hours_to_ready} hours`}</strong>
-</p>
-<p>Busiest order hour: <strong>{summary?.busiest_hour == null ? "Not enough data" : `${String(summary.busiest_hour).padStart(2, "0")}:00`}</strong>
-</p>
-<p className="muted">This view updates from real order and status history—not browser storage.</p>
+{period === "custom" && <div className="sales-dates">
+<label>Start date <input type="date" value={salesStart} max={businessToday} onChange={(event) => {
+  const date = event.target.value;
+  setCustomSalesRange({ start: date, end: salesStart === salesEnd || date > salesEnd ? date : salesEnd });
+}} /></label>
+<label>End date <input type="date" value={salesEnd} min={salesStart} max={businessToday} onChange={(event) => setCustomSalesRange({ start: salesStart, end: event.target.value })} /></label>
 </div>}
-<div className="panel completed-orders-panel">
-<div className="section-heading completed-heading"><div><p className="eyebrow">Order history</p><h2>Completed / delivered orders</h2></div><span className="badge">{completedOrders.length}{completedOrders.length === 200 ? "+" : ""} shown</span></div>
-<p className="muted">Search past pickups by customer name, WhatsApp number or tracking code.</p>
+{salesError && <p role="alert">{salesError}</p>}
+{!salesError && !report && <p role="status">{salesStart && salesEnd && salesStart <= salesEnd ? "Loading sales…" : "Choose a valid date range."}</p>}
+{report?.cached && <p role="status">Showing saved tablet records. Sales totals may be incomplete.</p>}
+</div>
+{report && <div className="queue-summary ops-summary">
+<article><small>Paid sales</small><strong>{paidSales.length}</strong></article>
+<article><small>Sales total</small><strong>{money(salesTotal)}</strong></article>
+{profile?.role !== "staff" && <>
+<article><small>Average sale</small><strong>{money(paidSales.length ? salesTotal / paidSales.length : 0)}</strong></article>
+<article><small>Repeat customers</small><strong>{report.cached ? "—" : repeatCustomers}</strong></article>
+</>}
+</div>}
+{canManageServices && <details className="panel sales-controls">
+<summary>Backups and export</summary>
+<p>Export the selected period as a JSON file. On the tablet, choose Downloads in the save dialog to find it later under My Files → Downloads.</p>
+<button type="button" disabled={!report || report.cached} onClick={() => saveOrdersFile("sales", report?.rows ?? [], { start: salesStart, end: salesEnd })}>Export selected period</button>
+{portal === "staff" && isLaundryLoopApp() && <div>
+<p>{tabletSnapshot.savedAt ? `Tablet copy saved ${dateTime(tabletSnapshot.savedAt)} · ${tabletSnapshot.orders.length} cached orders · ${readQueuedOfflineOrders().length} pending sync` : "No tablet orders have been saved yet."}</p>
+<button type="button" disabled={!tabletSnapshot.savedAt && !readQueuedOfflineOrders().length} onClick={() => saveOrdersFile("tablet-backup", tabletSnapshot.orders, { cachedAt: tabletSnapshot.savedAt, pendingOrders: readQueuedOfflineOrders() })}>Export local tablet copy</button>
+</div>}
+</details>}
+<details className="panel completed-orders-panel">
+<summary>View transactions{report ? ` (${report.rows.length})` : ""}</summary>
 <div className="completed-search">
-<input aria-label="Search completed orders" value={completedSearch} onChange={(event) => setCompletedSearch(event.target.value)} placeholder="Name, phone number or order code…"/>
+<input aria-label="Search transactions" value={completedSearch} onChange={(event) => setCompletedSearch(event.target.value)} placeholder="Name, phone number or order code…"/>
 {completedSearch && <button type="button" className="secondary" onClick={() => setCompletedSearch("")}>Clear</button>}
 </div>
 <div className="table-wrap completed-table-wrap">
 <table className="completed-orders-table"><thead><tr><th>Code / received</th><th>Customer</th><th>Laundry / notes</th><th>Total</th><th>Payment</th><th>Actions</th></tr></thead>
-<tbody>{completedBusy ? <tr><td colSpan={6} className="empty">Searching completed orders…</td></tr> : completedOrders.length ? completedOrders.map((order) => <tr key={order.id}>
-<td><strong className="mono">{order.tracking_code}</strong><small>{dateTime(order.created_at)}</small></td>
+<tbody>{!report && !salesError ? <tr><td colSpan={6} className="empty">Loading transactions…</td></tr> : matchingTransactions.length ? matchingTransactions.map((order) => <tr key={order.id}>
+<td><strong className="mono">{order.tracking_code}</strong><small>{dateTime(transactionTime(order))}</small></td>
 <td><strong>{order.customer_name}</strong><small>{order.customer_phone}</small></td>
 <td><strong>{order.weight_summary || order.order_type}</strong><small>{order.notes || "No care notes"}</small></td>
 <td><strong>{money(order.total)}</strong></td>
 <td><span className={`badge pay-${(order.payment?.status || "pending").toLowerCase().replaceAll(" ", "-")}`}>{order.payment?.status || "Pending"}</span><small>{order.payment?.method || "—"}</small></td>
 <td><div className="history-actions"><button className="print-action" onClick={() => setSelectedOrder(order)}>Receipt</button><button className="whatsapp-action" onClick={() => whatsapp(order)}>WhatsApp</button></div></td>
-</tr>) : <tr><td colSpan={6} className="empty">{completedSearch ? "No completed orders match that search." : "No completed or delivered orders yet."}</td></tr>}</tbody></table>
+</tr>) : <tr><td colSpan={6} className="empty">{completedSearch ? "No transactions match that search." : "No transactions available for this period."}</td></tr>}</tbody></table>
 </div>
-</div>
+</details>
 <div className="panel subscription-operations">
 <div className="section-heading"><div><p className="eyebrow">Packages &amp; subscriptions</p><h2>Package control</h2></div><span className="badge">{subscriptions.filter(item=>item.package_status==="Pending Verification").length} new</span></div>
 <div className="subscription-filters" role="group" aria-label="Filter packages and subscriptions">

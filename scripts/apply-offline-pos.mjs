@@ -141,7 +141,7 @@ const syncBlock = [
 '    }',
 '',
 '    setPendingOffline(queuedOfflineCount());',
-'    if (synced > 0) await loadDashboard(profile.role);',
+'    if (synced > 0) await loadDashboard();',
 '    if (rejected > 0) {',
 '      setMessage(String(rejected) + " queued order" + (rejected === 1 ? "" : "s") + " needs attention before it can sync" + (rejectedCode ? " (first: " + rejectedCode + ")" : "") + ". Other valid queued orders were still synced.");',
 '    } else if (synced > 0) {',
