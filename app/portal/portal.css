@@ -335,3 +335,10 @@ td small{margin-top:4px;color:var(--muted);max-width:210px}
 .business-trends th, .business-trends td { min-width: 8rem; }
 .business-trends td small { color: #52627a; }
 @media (max-width: 500px) { .month-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.daily-close-panel { display: grid; gap: .75rem; padding: 1rem; }
+.daily-close-panel h3, .daily-close-panel p { margin: 0; }
+.daily-close-panel label { display: grid; gap: .25rem; }
+.daily-close-inputs, .daily-close-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+.daily-close-results strong { display: block; font-size: 1.25rem; }
+.daily-close-panel button { justify-self: start; }

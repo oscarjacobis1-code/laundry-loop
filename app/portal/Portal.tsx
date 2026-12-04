@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import BusinessTrends from "./BusinessTrends";
+import DailyClose from "./DailyClose";
 import { downloadCsv, type CsvCell } from "./csvExport";
 import { createPortalSupabase } from "./supabase";
 import {
@@ -119,7 +120,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const [busy, setBusy] = useState(() => !(portal === "staff" && isLaundryLoopApp()));
   const [message, setMessage] = useState("");
   const [view, setView] = useState<View>("orders");
-  const [operationsTab, setOperationsTab] = useState<"sales" | "trends">("sales");
+  const [operationsTab, setOperationsTab] = useState<"sales" | "trends" | "close">("sales");
   const [ticketForm, setTicketForm] = useState({ category: "Printing", description: "", orderCode: "" });
   const [ticketScreenshot, setTicketScreenshot] = useState<File | null>(null);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -1472,9 +1473,10 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       {view === "operations" && <section>
 {canManageServices && <div className="subscription-filters operations-tabs" role="group" aria-label="Operations views">
   <button type="button" className={operationsTab === "sales" ? "active" : ""} aria-pressed={operationsTab === "sales"} onClick={() => setOperationsTab("sales")}>Sales &amp; backups</button>
+  <button type="button" className={operationsTab === "close" ? "active" : ""} aria-pressed={operationsTab === "close"} onClick={() => setOperationsTab("close")}>Daily close</button>
   <button type="button" className={operationsTab === "trends" ? "active" : ""} aria-pressed={operationsTab === "trends"} onClick={() => setOperationsTab("trends")}>Business trends</button>
 </div>}
-{canManageServices && operationsTab === "trends" ? <BusinessTrends supabase={supabase} /> : <>
+{canManageServices && operationsTab === "trends" ? <BusinessTrends supabase={supabase} /> : canManageServices && operationsTab === "close" ? <DailyClose supabase={supabase} /> : <>
 <div className="panel sales-controls">
 <div className="section-heading">
 <div><h2>Sales</h2><p className="muted">{salesStart === salesEnd ? salesStart : `${salesStart} to ${salesEnd}`}</p></div>
