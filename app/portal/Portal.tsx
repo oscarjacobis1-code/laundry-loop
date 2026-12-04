@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import BusinessTrends from "./BusinessTrends";
 import { createPortalSupabase } from "./supabase";
 import {
   cacheOrders,
@@ -117,6 +118,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const [busy, setBusy] = useState(() => !(portal === "staff" && isLaundryLoopApp()));
   const [message, setMessage] = useState("");
   const [view, setView] = useState<View>("orders");
+  const [operationsTab, setOperationsTab] = useState<"sales" | "trends">("sales");
   const [ticketForm, setTicketForm] = useState({ category: "Printing", description: "", orderCode: "" });
   const [ticketScreenshot, setTicketScreenshot] = useState<File | null>(null);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -273,7 +275,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   }, [supabase]);
 
   useEffect(() => {
-    if (!profile || view !== "operations" || !salesStart || !salesEnd || salesStart > salesEnd) return;
+    if (!profile || view !== "operations" || (profile.role !== "staff" && operationsTab !== "sales") || !salesStart || !salesEnd || salesStart > salesEnd) return;
 
     const controller = new AbortController();
     const range = { start: salesStart, end: salesEnd };
@@ -333,10 +335,10 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       window.removeEventListener("online", refreshSales);
       window.removeEventListener("offline", refreshSales);
     };
-  }, [orders, portal, profile, salesEnd, salesRefresh, salesStart, supabase, view]);
+  }, [operationsTab, orders, portal, profile, salesEnd, salesRefresh, salesStart, supabase, view]);
 
   useEffect(() => {
-    if (!profile || view !== "operations" || !navigator.onLine) return;
+    if (!profile || view !== "operations" || (profile.role !== "staff" && operationsTab !== "sales") || !navigator.onLine) return;
     let refreshTimer: number | null = null;
     const channel = supabase
       .channel("laundry-loop-operations-live")
@@ -349,7 +351,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       void supabase.removeChannel(channel);
     };
-  }, [loadDashboard, profile, supabase, view]);
+  }, [loadDashboard, operationsTab, profile, supabase, view]);
 
   const loadTickets = useCallback(async () => {
     const { data, error } = await supabase.from("staff_support_tickets")
@@ -1452,6 +1454,11 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
 </section>}
 
       {view === "operations" && <section>
+{canManageServices && <div className="subscription-filters operations-tabs" role="group" aria-label="Operations views">
+  <button type="button" className={operationsTab === "sales" ? "active" : ""} aria-pressed={operationsTab === "sales"} onClick={() => setOperationsTab("sales")}>Sales &amp; backups</button>
+  <button type="button" className={operationsTab === "trends" ? "active" : ""} aria-pressed={operationsTab === "trends"} onClick={() => setOperationsTab("trends")}>Business trends</button>
+</div>}
+{canManageServices && operationsTab === "trends" ? <BusinessTrends supabase={supabase} /> : <>
 <div className="panel sales-controls">
 <div className="section-heading">
 <div><h2>Sales</h2><p className="muted">{salesStart === salesEnd ? salesStart : `${salesStart} to ${salesEnd}`}</p></div>
@@ -1527,6 +1534,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
 {subscriptions.filter(item=>subscriptionFilter==="All"||(subscriptionFilter==="Pending"&&item.package_status==="Pending Verification")||(subscriptionFilter==="Active"&&["Active","Purchased"].includes(item.package_status))||(subscriptionFilter==="Inactive"&&["Expired","Cancelled"].includes(item.package_status))).length===0&&<p className="empty">No {subscriptionFilter.toLowerCase()} packages or subscriptions.</p>}
 </div>
 </div>
+</>}
 </section>}
 
       {view === "content" && isAdmin && <section>
