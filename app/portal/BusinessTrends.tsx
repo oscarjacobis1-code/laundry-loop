@@ -5,7 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { downloadCsv } from "./csvExport";
 import { shiftDate } from "./operations";
 
-type Grain = "month" | "week";
+type Grain = "completed_month" | "completed_week" | "two_months" | "three_months" | "month";
 type Period = {
   starts_on: string;
   ends_on: string;
@@ -56,7 +56,7 @@ function changeLabel(current: Period | undefined, previous: Period | undefined, 
 
 function downloadTrends(report: Report, grain: Grain, latestCohort?: Period, previousCohort?: Period) {
   const retentionComparison = { latest_mature_cohort: latestCohort, prior_mature_cohort: previousCohort };
-  const name = `Laundry-Loop-business-trends-${grain}-${report.as_of}`;
+  const name = `Laundry-Loop-business-trends-${grain.replaceAll("_", "-")}-${report.as_of}`;
   const columns: Array<keyof Period> = [
     "starts_on", "ends_on", "data_from", "orders", "paid_orders", "paid_sales", "average_paid_sale",
     "eligible_count", "returned_count", "return_rate", "ready_count", "median_ready_hours",
@@ -71,7 +71,10 @@ function downloadTrends(report: Report, grain: Grain, latestCohort?: Period, pre
 }
 
 export default function BusinessTrends({ supabase }: { supabase: SupabaseClient }) {
-  const [grain, setGrain] = useState<Grain>("month");
+  const [grain, setGrain] = useState<Grain>("completed_month");
+  const grouped = grain === "two_months" || grain === "three_months";
+  const weekly = grain === "completed_week";
+  const periodLabel = weekly ? "week" : "month";
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ grain: Grain; attempt: number; report: Report | null } | null>(null);
   const [exportError, setExportError] = useState(false);
@@ -96,9 +99,12 @@ export default function BusinessTrends({ supabase }: { supabase: SupabaseClient 
       <div className="panel trend-toolbar">
         <div><h2 id="business-trends-title">Business trends</h2>{report?.coverage_start && <p className="muted">Order history starts {report.coverage_start} · Guyana time</p>}</div>
         <div className="trend-actions">
-          <label>Group by <select value={grain} onChange={(event) => { setGrain(event.target.value as Grain); setExportError(false); }}>
-            <option value="month">Month · last 6 months</option>
-            <option value="week">Week · last 12 weeks</option>
+          <label>Trend view <select value={grain} onChange={(event) => { setGrain(event.target.value as Grain); setExportError(false); }}>
+            <option value="completed_month">Month by month · last 3 completed months</option>
+            <option value="two_months">Combined · last 2 completed months</option>
+            <option value="three_months">Combined · last 3 completed months</option>
+            <option value="completed_week">Week by week · last 12 completed weeks</option>
+            <option value="month">This month so far</option>
           </select></label>
           <button type="button" disabled={!report} onClick={() => { if (report) setExportError(!downloadTrends(report, grain, latestCohort, previousCohort)); }}>Export trends</button>
         </div>
@@ -108,35 +114,39 @@ export default function BusinessTrends({ supabase }: { supabase: SupabaseClient 
       {currentResult && !report && <div className="panel trend-toolbar"><p role="alert">Could not load business trends.</p><button type="button" onClick={() => setAttempt((count) => count + 1)}>Retry</button></div>}
       {report && <>
         <p className="muted trend-comparison">
-          <strong>This {grain}:</strong> {labelDate(report.comparison.current.starts_on)}–{labelDate(report.comparison.current.ends_on)} · <strong>Previous {grain}, same number of days:</strong> {labelDate(report.comparison.previous.starts_on)}–{labelDate(report.comparison.previous.ends_on)}. Today’s totals are in progress.
+          <strong>{grain === "month" ? "Month to date" : grouped ? "Combined period" : `Last completed ${periodLabel}`}</strong> {labelDate(report.comparison.current.starts_on)}–{labelDate(report.comparison.current.ends_on)}.
+          {report.comparison.previous.data_from === report.comparison.previous.starts_on
+            ? <> <strong>Previous period</strong> {labelDate(report.comparison.previous.starts_on)}–{labelDate(report.comparison.previous.ends_on)}.</>
+            : <> Earlier records don’t cover the full comparison period.</>}
+          {grain === "month" && <> Today’s totals are in progress.</>}
         </p>
         <div className="trend-grid">
           {metrics.map((metric) => {
             const isRetention = metric.key === "return_rate";
-            const current = isRetention ? latestCohort : report.comparison.current;
-            const previous = isRetention ? previousCohort : report.comparison.previous;
+            const current = isRetention && !grouped ? latestCohort : report.comparison.current;
+            const previous = isRetention && !grouped ? previousCohort : report.comparison.previous;
             const latest = current?.[metric.key];
             const scale = Math.max(1, ...report.periods.map((entry) => entry[metric.key] ?? 0));
             return <article className="panel trend-card" key={metric.key}>
               <h3>{metric.label}</h3>
               <strong>{latest == null ? "—" : metric.format(latest)}</strong>
-              <p className="muted">{changeLabel(current, previous, metric)}</p>
+              <p className="muted">{grouped && previous?.data_from !== previous?.starts_on ? "Combined total for available records" : changeLabel(current, previous, metric)}</p>
               {isRetention && current && <p className="muted">{labelDate(current.starts_on)}–{labelDate(current.ends_on)} · {current.eligible_count} eligible</p>}
-              <ul className="trend-chart" aria-label={metric.label + " by " + grain}>
+              {!grouped && <ul className="trend-chart" aria-label={metric.label + " by " + periodLabel}>
                 {report.periods.map((entry) => {
                   const value = entry[metric.key];
-                  const label = grain === "month" ? month.format(new Date(entry.starts_on + "T00:00:00Z")) : labelDate(entry.starts_on);
+                  const label = weekly ? labelDate(entry.starts_on) : month.format(new Date(entry.starts_on + "T00:00:00Z"));
                   return <li key={entry.starts_on} aria-label={`${label}: ${value == null ? "Unavailable" : metric.format(value)}`} title={`${label} · ${value == null ? "Unavailable" : metric.format(value)}`}>
                     <span className="trend-column" aria-hidden="true"><span style={{ height: value == null ? 0 : `max(2px, ${value / scale * 100}%)` }} /></span>
                     <small aria-hidden="true">{label}</small>
                   </li>;
                 })}
-              </ul>
+              </ul>}
             </article>;
           })}
         </div>
         <details className="panel trend-detail">
-          <summary>View figures by {grain}</summary>
+          <summary>{grouped ? "View combined figures" : `View figures by ${periodLabel}`}</summary>
           <div className="table-wrap"><table>
             <thead><tr><th>Period</th><th>Paid sales</th><th>Orders</th><th>Average paid sale</th><th>30-day return rate</th><th>Median turnaround</th></tr></thead>
             <tbody>{report.periods.map((row) => <tr key={row.starts_on}>
