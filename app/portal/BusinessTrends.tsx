@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isLaundryLoopApp } from "./offline";
+import { downloadCsv } from "./csvExport";
 import { shiftDate } from "./operations";
 
 type Grain = "month" | "week";
@@ -44,21 +44,19 @@ function changeLabel(current: Period | undefined, previous: Period | undefined, 
   const value = current[metric.key];
   const before = previous[metric.key];
   if (value == null || before == null || previous.data_from !== previous.starts_on || current.data_from !== current.starts_on) return "Comparison unavailable";
-  if (metric.deltaUnit === "%" && before === 0) return value === 0 ? "No change" : "Previous period was zero";
+  const previousValue = `Previous: ${metric.format(before)}`;
+  if (metric.deltaUnit === "%" && before === 0) return value === 0 ? `No change · ${previousValue}` : previousValue;
   const change = metric.deltaUnit === "%" ? (value - before) / before * 100 : value - before;
   const rounded = Math.round(change * 10) / 10;
-  return rounded === 0 ? "No change" : `${rounded > 0 ? "+" : ""}${number.format(rounded)}${metric.deltaUnit} vs previous period`;
+  if (rounded === 0) return `No change · ${previousValue}`;
+  const direction = metric.key === "median_ready_hours" ? (rounded > 0 ? "slower" : "faster") : (rounded > 0 ? "higher" : "lower");
+  const unit = metric.deltaUnit === " pp" ? " percentage points" : metric.deltaUnit;
+  return `${number.format(Math.abs(rounded))}${unit} ${direction} · ${previousValue}`;
 }
 
 function downloadTrends(report: Report, grain: Grain, latestCohort?: Period, previousCohort?: Period) {
   const retentionComparison = { latest_mature_cohort: latestCohort, prior_mature_cohort: previousCohort };
   const name = `Laundry-Loop-business-trends-${grain}-${report.as_of}`;
-  const native = (window as Window & { LaundryLoopNative?: { saveExport?: (filename: string, content: string) => void } }).LaundryLoopNative;
-  if (native?.saveExport) {
-    native.saveExport(name + ".json", JSON.stringify({ version: 1, grain, time_zone: "America/Guyana", ...report, retention_comparison: retentionComparison }, null, 2));
-    return true;
-  }
-  if (isLaundryLoopApp()) return false;
   const columns: Array<keyof Period> = [
     "starts_on", "ends_on", "data_from", "orders", "paid_orders", "paid_sales", "average_paid_sale",
     "eligible_count", "returned_count", "return_rate", "ready_count", "median_ready_hours",
@@ -69,14 +67,7 @@ function downloadTrends(report: Report, grain: Grain, latestCohort?: Period, pre
     ...Object.entries(report.comparison).map(([series, entry]) => [series, grain, report.as_of, ...columns.map((column) => entry[column])]),
     ...Object.entries(retentionComparison).flatMap(([series, entry]) => entry ? [[series, grain, report.as_of, ...columns.map((column) => entry[column])]] : []),
   ];
-  const csv = rows.map((row) => row.join(",")).join("\r\n");
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name + ".csv";
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return true;
+  return downloadCsv(name + ".csv", rows);
 }
 
 export default function BusinessTrends({ supabase }: { supabase: SupabaseClient }) {
@@ -117,7 +108,7 @@ export default function BusinessTrends({ supabase }: { supabase: SupabaseClient 
       {currentResult && !report && <div className="panel trend-toolbar"><p role="alert">Could not load business trends.</p><button type="button" onClick={() => setAttempt((count) => count + 1)}>Retry</button></div>}
       {report && <>
         <p className="muted trend-comparison">
-          Comparing {labelDate(report.comparison.current.starts_on)}–{labelDate(report.comparison.current.ends_on)} with {labelDate(report.comparison.previous.starts_on)}–{labelDate(report.comparison.previous.ends_on)}. Today’s totals are in progress.
+          <strong>This {grain}:</strong> {labelDate(report.comparison.current.starts_on)}–{labelDate(report.comparison.current.ends_on)} · <strong>Previous {grain}, same number of days:</strong> {labelDate(report.comparison.previous.starts_on)}–{labelDate(report.comparison.previous.ends_on)}. Today’s totals are in progress.
         </p>
         <div className="trend-grid">
           {metrics.map((metric) => {

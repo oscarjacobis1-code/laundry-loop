@@ -262,7 +262,7 @@ class PosActivity : AppCompatActivity() {
     inner class NativePrintBridge {
         @Suppress("DEPRECATION")
         @JavascriptInterface
-        fun saveExport(filename: String, content: String) {
+        fun saveCsvExport(filename: String, content: String) {
             runOnUiThread {
                 if (!::webView.isInitialized || accessState != RemotePosAccess.State.ALLOWED) return@runOnUiThread
                 val current = Uri.parse(webView.url ?: return@runOnUiThread)
@@ -272,7 +272,7 @@ class PosActivity : AppCompatActivity() {
                 try {
                     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/json"
+                        type = "text/csv"
                         putExtra(Intent.EXTRA_TITLE, filename)
                     }, REQUEST_EXPORT)
                 } catch (_: android.content.ActivityNotFoundException) {
@@ -345,7 +345,7 @@ class PosActivity : AppCompatActivity() {
     companion object {
         private const val REQUEST_FILE = 602
         private const val REQUEST_EXPORT = 7091
-        private val EXPORT_FILENAME = Regex("Laundry-Loop-[a-z0-9-]{1,80}\\.json")
+        private val EXPORT_FILENAME = Regex("Laundry-Loop-[a-z0-9-]{1,80}\\.csv")
         private const val TRUSTED_HOST = "thelaundryloop.net"
     }
 }

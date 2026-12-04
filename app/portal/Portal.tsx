@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import BusinessTrends from "./BusinessTrends";
+import { downloadCsv, type CsvCell } from "./csvExport";
 import { createPortalSupabase } from "./supabase";
 import {
   cacheOrders,
@@ -187,24 +188,39 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   const matchingTransactions = report?.rows.filter((order) => [order.customer_name, order.customer_phone, order.tracking_code].some((value) => value?.toLowerCase().includes(searchText))) ?? [];
   const tabletSnapshot = view === "operations" && canReadTabletSnapshot(profile, portal) ? readOrdersSnapshot() : { orders: [], savedAt: null };
 
-  function saveOrdersFile(label: string, rows: Record<string, unknown>[], metadata: Record<string, unknown>) {
-    const filename = `Laundry-Loop-${label}-${label === "sales" ? `${salesStart}-to-${salesEnd}` : businessToday}.json`;
-    const content = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...metadata, orders: rows }, null, 2);
-    const native = (window as Window & { LaundryLoopNative?: { saveExport?: (name: string, content: string) => void } }).LaundryLoopNative;
-    if (native?.saveExport) {
-      native.saveExport(filename, content);
-      return;
+  function exportOrders(label: "sales" | "tablet-backup", rows: Record<string, unknown>[]) {
+    const table: CsvCell[][] = [[
+      "Order code", "Transaction date", "Recorded at", "Customer", "Phone", "Services", "Weight",
+      "Subtotal (GYD)", "Discount (GYD)", "Express", "Express fee (GYD)", "Total (GYD)", "Order status",
+      "Payment method", "Payment status", "Payment reference", "Cash received (GYD)", "Change due (GYD)",
+      "Order type", "Scheduled date", "Entry source", "Paper reference", "Notes", "Pending sync", "Tablet copy saved at",
+    ]];
+    const pending = label === "tablet-backup" ? readQueuedOfflineOrders() : [];
+    const ordersByCode = new Map(rows.map((row) => [String(row.tracking_code), row]));
+    const pendingCodes = new Set(pending.map((order) => order.trackingCode));
+    for (const order of pending) ordersByCode.set(order.trackingCode, order.localOrder);
+    const cell = (value: unknown): CsvCell =>
+      typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : null;
+    for (const [code, row] of ordersByCode) {
+      const payment = row.payment as Record<string, unknown> | null;
+      const services = (Array.isArray(row.items) ? row.items : []).map((item) =>
+        `${item.label ?? ""}${item.qty == null ? "" : ` × ${item.qty} ${item.unit ?? ""}`}`.trim(),
+      ).join("; ");
+      table.push([
+        code, cell(row.original_transaction_at ?? row.created_at), cell(row.created_at), cell(row.customer_name),
+        cell(row.customer_phone), services, cell(row.weight_summary), cell(row.subtotal), cell(row.discount),
+        cell(row.express ?? payment?.express), cell(row.express_fee), cell(row.total), cell(row.status),
+        cell(payment?.method), cell(payment?.status), cell(payment?.reference), cell(payment?.cash_received),
+        cell(payment?.change_due), cell(row.order_type), cell(row.scheduled_date), cell(row.entry_source),
+        cell(row.paper_reference), cell(row.notes),
+        label === "tablet-backup" ? pendingCodes.has(code) : null,
+        label === "tablet-backup" ? tabletSnapshot.savedAt : null,
+      ]);
     }
-    if (isLaundryLoopApp()) {
-      setMessage("Install the updated POS app to save exports on this tablet.");
-      return;
+    const period = label === "sales" ? `${salesStart}-to-${salesEnd}` : businessToday;
+    if (!downloadCsv(`Laundry-Loop-${label}-${period}.csv`, table)) {
+      setMessage("Use the updated POS app for tablet CSV exports. For sales reports, you can also use the portal in Chrome.");
     }
-    const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const isAdmin = profile?.role === "admin";
@@ -1490,11 +1506,11 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
 </div>}
 {canManageServices && <details className="panel sales-controls">
 <summary>Backups and export</summary>
-<p>Export the selected period as a JSON file. On the tablet, choose Downloads in the save dialog to find it later under My Files → Downloads.</p>
-<button type="button" disabled={!report || report.cached} onClick={() => saveOrdersFile("sales", report?.rows ?? [], { start: salesStart, end: salesEnd })}>Export selected period</button>
+<p>Export the selected period as a CSV file. On the tablet, choose Downloads in the save dialog to find it later under My Files → Downloads.</p>
+<button type="button" disabled={!report || report.cached} onClick={() => exportOrders("sales", report?.rows ?? [])}>Export selected period</button>
 {portal === "staff" && isLaundryLoopApp() && <div>
 <p>{tabletSnapshot.savedAt ? `Tablet copy saved ${dateTime(tabletSnapshot.savedAt)} · ${tabletSnapshot.orders.length} cached orders · ${readQueuedOfflineOrders().length} pending sync` : "No tablet orders have been saved yet."}</p>
-<button type="button" disabled={!tabletSnapshot.savedAt && !readQueuedOfflineOrders().length} onClick={() => saveOrdersFile("tablet-backup", tabletSnapshot.orders, { cachedAt: tabletSnapshot.savedAt, pendingOrders: readQueuedOfflineOrders() })}>Export local tablet copy</button>
+<button type="button" disabled={!tabletSnapshot.savedAt && !readQueuedOfflineOrders().length} onClick={() => exportOrders("tablet-backup", tabletSnapshot.orders)}>Export local tablet copy</button>
 </div>}
 </details>}
 <details className="panel completed-orders-panel">
