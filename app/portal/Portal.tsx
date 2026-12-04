@@ -6,6 +6,8 @@ import BusinessTrends from "./BusinessTrends";
 import DailyClose from "./DailyClose";
 import { downloadCsv, type CsvCell } from "./csvExport";
 import { createPortalSupabase } from "./supabase";
+import { forgetPortalSession } from "./supabase";
+import { watchPrivilegedSession } from "./privilegedSession";
 import {
   cacheOrders,
   cacheProfile,
@@ -570,11 +572,50 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     return () => window.removeEventListener("online", online);
   }, [profile, portal, supabase]);
 
+  const endPrivilegedSession = useCallback(async (notice = "") => {
+    const sessionId = sessionStorage.getItem("ll-access-session");
+    sessionStorage.removeItem("ll-access-session");
+    setPassword("");
+    setAttendancePassword("");
+    setNewPassword("");
+    setEmail("");
+    setSelectedOrder(null);
+    setEditOrder(null);
+    setOrderAction(null);
+    setView("orders");
+    setProfile(null);
+    setMessage(notice);
+    setBusy(true);
+    if (sessionId && navigator.onLine) {
+      void Promise.resolve(supabase.rpc("staff_access_logout", { p_session_id: sessionId })).catch(() => undefined);
+    }
+    try {
+      if (!navigator.onLine) forgetPortalSession(portal);
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // Losing the network must not keep a privileged session open on the tablet.
+    } finally {
+      forgetPortalSession(portal);
+      setBusy(false);
+    }
+  }, [portal, supabase]);
+
+  useEffect(() => {
+    if (!profile || profile.role === "staff") return;
+    return watchPrivilegedSession(() => {
+      void endPrivilegedSession("You were signed out after one minute away from the app.");
+    });
+  }, [endPrivilegedSession, profile]);
+
   useEffect(()=>{
     if(!profile)return;
     const idleMs=20*60*1000;
     let timer:number;
     const expire=async()=>{
+      if (profile.role !== "staff") {
+        await endPrivilegedSession("You were signed out after 20 minutes of inactivity.");
+        return;
+      }
       const sessionId=sessionStorage.getItem("ll-access-session");
       if(sessionId)await supabase.rpc("staff_access_logout",{p_session_id:sessionId});
       sessionStorage.removeItem("ll-access-session");
@@ -585,7 +626,7 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
     ["pointerdown","keydown","touchstart","scroll"].forEach(event=>window.addEventListener(event,reset,{passive:true}));
     reset();
     return()=>{window.clearTimeout(timer);["pointerdown","keydown","touchstart","scroll"].forEach(event=>window.removeEventListener(event,reset));};
-  },[profile,supabase]);
+  },[endPrivilegedSession,profile,supabase]);
 
   const filteredOrders = useMemo(() => orders.filter((order) => {
     const q = search.toLowerCase().trim();
@@ -779,29 +820,15 @@ export default function Portal({ portal, serviceSuspended = false }: { portal: P
   }
 
   async function signOut(){
+    if (profile?.role !== "staff") {
+      await endPrivilegedSession();
+      return;
+    }
     const sessionId=sessionStorage.getItem("ll-access-session");
     sessionStorage.removeItem("ll-access-session");
     setPassword(""); setAttendancePassword(""); setNewPassword(""); setEmail(""); setProfile(null);
 
-    if (portal === "admin" || profile?.role === "admin") {
-      // Admin logout must invalidate the persisted Supabase session so reopening
-      // either the admin portal or the Android POS requires authentication again.
-      // The Android POS stores auth in WebView localStorage for staff continuity,
-      // so explicitly remove the portal auth key as a fail-safe for admin logout.
-      try {
-        await supabase.auth.signOut({ scope: "local" });
-      } finally {
-        if (typeof window !== "undefined") {
-          window.localStorage.removeItem(`laundry-loop-${portal}-auth-v2`);
-          window.sessionStorage.removeItem(`laundry-loop-${portal}-auth-v2`);
-          if (isLaundryLoopApp()) window.location.replace("/staff?app=1&signedout=1");
-        }
-      }
-      return;
-    }
-
-    // Return staff to the home screen immediately. Finish the old audit session in the background.
-    // Staff keeps its explicit tablet login flow to avoid a delayed sign-out racing a rapid re-login.
+    // Keep the regular staff sign-in flow available while finishing the access audit.
     if(sessionId && navigator.onLine) void supabase.rpc("staff_access_logout",{p_session_id:sessionId});
   }
 

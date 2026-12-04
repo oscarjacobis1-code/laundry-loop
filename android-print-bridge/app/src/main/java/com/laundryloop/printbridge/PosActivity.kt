@@ -46,11 +46,26 @@ class PosActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (::accessControl.isInitialized) accessControl.start()
+        if (hasWindowFocus()) publishWindowState(true)
     }
 
     override fun onPause() {
+        publishWindowState(false)
         if (::accessControl.isInitialized) accessControl.stop()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        publishWindowState(hasFocus)
+    }
+
+    private fun publishWindowState(foreground: Boolean) {
+        if (!::webView.isInitialized) return
+        val uri = Uri.parse(webView.url ?: return)
+        if (uri.scheme != "https" || uri.host != TRUSTED_HOST) return
+        val event = if (foreground) "laundry-pos-foreground" else "laundry-pos-background"
+        webView.evaluateJavascript("window.dispatchEvent(new Event('$event'))", null)
     }
 
     @Suppress("DEPRECATION")
